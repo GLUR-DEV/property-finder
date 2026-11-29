@@ -1,4 +1,4 @@
-const DEFAULTS = { api: "http://127.0.0.1:8000", maxPerRun: 40, delaySec: 6, maxScrolls: 30 };
+const DEFAULTS = { api: "http://127.0.0.1:5080", maxScrolls: 10 };
 const $ = (id) => document.getElementById(id);
 
 chrome.storage.local.get([...Object.keys(DEFAULTS), "status"]).then((s) => {
@@ -13,5 +13,4 @@ $("start").onclick = async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   chrome.runtime.sendMessage({ type: "start", tabId: tab.id });
 };
-$("stop").onclick = () => chrome.runtime.sendMessage({ type: "stop" });
 chrome.runtime.onMessage.addListener((m) => { if (m.type === "status") $("status").textContent = m.text; });

@@ -1,8 +1,9 @@
 """Facebook Marketplace rentals, captured by the Chrome extension in extension/.
 
-The extension sends two things:
-  cards    the label text of each listing link on the Marketplace rentals page
-  details  what a listing's own page shows, read from a tab the extension opened
+The extension sends the cards on the Marketplace rentals page (title, price, place,
+thumbnail and the link's label). Each card is stored as it is; listing pages are not
+opened. (ingest_details below is the older per-page path and is no longer used by the
+extension.)
 
 Listings are kept in marketplace.json, apart from the Trade Me results, so a Trade Me
 search or watch run never wipes them. get_listings() in main.py adds them to the
@@ -475,41 +476,96 @@ def _prune(data: dict, now: datetime) -> None:
         _delete_photos(key)
 
 
-def ingest_cards(labels: list[str]) -> dict:
-    """Take the listing links seen on the rentals page. Listings we already have are marked as
-    seen again; the rest are returned as IDs (strings) for the extension to open and read."""
+def card_listing(c: dict, now: datetime, photos: list[str], prev: dict) -> dict:
+    """A feed card as a listing in the shape the pages already read. Only what the card shows."""
+    parsed = parse_card(c.get("label") or "") or {}
+    title = _clean(c.get("title")) or parsed.get("title", "")
+    price_text = _clean(c.get("price_text"))
+    amount, period = parse_price(price_text)
+    if amount is None:
+        amount, period = parsed.get("amount"), None
+    facts = card_facts(title)
+    kind = property_kind(title, facts["type"])
+    beds = facts["beds"] if facts["beds"] is not None else _count(BED_RE, title)
+    baths = facts["baths"] if facts["baths"] is not None else _count(BATH_RE, title)
+    rent, note = weekly_rent(amount, period, kind == "Room", title)
+
+    region_slug = _clean(c.get("region_slug")).lower()
+    place = re.sub(r",\s*New Zealand$", "", _clean(c.get("place")) or parsed.get("place", ""), flags=re.I)
+    suburb, district_slug, matched = find_suburb(place, [title], region_slug)
+    region_name = _pretty(matched or region_slug)
+    if suburb is None and place and place.lower() not in (region_name or "").lower():
+        suburb = place
+    listing_id = int(c["id"])
+    return {
+        "listingId": listing_id,
+        "listingSource": SOURCE,
+        "externalUrl": ITEM_URL.format(listing_id),
+        "title": title,
+        "address": None,
+        "suburb": suburb,
+        "district": _pretty(district_slug),
+        "region": region_name,
+        "propertyType": kind,
+        "rentPerWeek": rent,
+        "priceDisplay": price_text or None,
+        "priceNote": note,
+        "bedrooms": beds,
+        "bathrooms": baths,
+        "parking": None,
+        "availableFrom": None,
+        "startDate": prev.get("startDate") or _iso(now),   # first time the card was seen
+        "pictureHref": photos[0] if photos else None,
+        "photoUrls": photos,
+        "card": {"label": c.get("label"), "title": c.get("title"), "priceText": c.get("price_text"),
+                 "place": c.get("place"), "image": c.get("image"), "imageAlt": c.get("image_alt")},
+        "agency": None,
+        "geographicLocation": None,
+    }
+
+
+def ingest_cards(cards: list[dict]) -> dict:
+    """Store the cards seen on the rentals page. Known listings are marked as seen again (and
+    updated if the card changed); new ones are stored with their thumbnail saved locally."""
     now = _now()
-    seen = unreadable = known = 0
+    seen = known = 0
     skipped: dict[str, int] = {}
-    need: list[str] = []
+    keep: list[dict] = []
+    with _lock:
+        data = _load()
+    for c in {str(c["id"]): c for c in cards}.values():
+        seen += 1
+        title = _clean(c.get("title")) or (parse_card(c.get("label") or "") or {}).get("title", "")
+        amount, _ = parse_price(c.get("price_text") or "")
+        reason = skip_reason(title, amount)
+        if reason:
+            skipped[reason] = skipped.get(reason, 0) + 1
+            continue
+        keep.append(c)
+
+    # Thumbnails are slow to fetch, so only new cards (or ones whose picture changed) download one
+    photos: dict[str, list[str]] = {}
+    for c in keep:
+        prev = data.get(str(c["id"])) or {}
+        if prev.get("card", {}).get("image") == c.get("image") and prev.get("photoUrls"):
+            photos[str(c["id"])] = prev["photoUrls"]
+        else:
+            photos[str(c["id"])] = save_photos(int(c["id"]), [c["image"]] if c.get("image") else [])
+
     with _lock:
         data = _load()
         _prune(data, now)
-        for label in dict.fromkeys(labels):
-            card = parse_card(label)
-            if card is None:
-                unreadable += 1
-                continue
-            seen += 1
-            reason = skip_reason(card["title"], card["amount"])
-            if reason:
-                skipped[reason] = skipped.get(reason, 0) + 1
-                continue
-            key = str(card["id"])
-            record = data.get(key)
-            if record and record.get("_gone"):
-                gone_at = history.parse_time(record.get("_goneAt"))
-                if gone_at and now - gone_at < timedelta(days=GONE_RETRY_DAYS):
-                    known += 1
-                    continue
-                record = None
-            if record:
-                record["_lastSeen"] = _iso(now)
+        for c in keep:
+            key = str(c["id"])
+            prev = data.get(key) or {}
+            if prev and not prev.get("_gone"):
                 known += 1
-            else:
-                need.append(key)
+            record = card_listing(c, now, photos[key], prev)
+            record["_firstSeen"] = prev.get("_firstSeen") or _iso(now)
+            record["_lastSeen"] = _iso(now)
+            data[key] = record
         _save(data)
-    return {"seen": seen, "unreadable": unreadable, "known": known, "skipped": skipped, "need": need}
+    return {"seen": seen, "known": known, "new": len(keep) - known, "skipped": skipped}
 
 
 def ingest_details(d: dict) -> dict:

@@ -7,7 +7,7 @@
   POST /api/searches                   scrape listings             -> job
   GET  /api/jobs/{id}                  job progress
   GET  /api/listings                   the latest search's listings, plus Marketplace listings
-  POST /api/marketplace/cards          listing links seen on Marketplace   -> IDs to open
+  POST /api/marketplace/cards          listing cards seen on Marketplace (stored as they are)
   POST /api/marketplace/details        what one Marketplace listing page showed
   GET  /api/marketplace/images/{name}  a saved Marketplace photo
   GET  /api/stats?scope_key=...        chart data from the saved history of a search
@@ -117,8 +117,20 @@ class NotifyRequest(Camel):
     token: str | None = None   # None keeps the saved token, "" removes it
 
 
+class MarketplaceCard(Camel):
+    """One card from the Marketplace rentals feed, exactly as the feed showed it (id is a string: 17 digits)."""
+    id: int = Field(ge=1)
+    label: str = Field("", max_length=2000)        # the link's aria-label
+    title: str = Field("", max_length=500)
+    price_text: str = Field("", max_length=100)
+    place: str = Field("", max_length=200)
+    image: str = Field("", max_length=2000)
+    image_alt: str = Field("", max_length=1000)
+    region_slug: str = Field("", max_length=60)
+
+
 class MarketplaceCards(Camel):
-    labels: list[str] = Field(max_length=3000)
+    cards: list[MarketplaceCard] = Field(max_length=500)
 
 
 class MarketplaceDetails(Camel):
@@ -249,7 +261,7 @@ def get_listings() -> dict:
 
 @app.post("/api/marketplace/cards")
 def marketplace_cards(req: MarketplaceCards) -> dict:
-    return marketplace.ingest_cards(req.labels)
+    return marketplace.ingest_cards([c.model_dump() for c in req.cards])
 
 
 @app.post("/api/marketplace/details")

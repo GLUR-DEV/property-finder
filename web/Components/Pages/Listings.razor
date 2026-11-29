@@ -84,24 +84,13 @@ else
                 </select>
             </label>
 
-            @if (hasFacebook)
-            {
-                <label>Source
-                    <select @bind="source">
-                        <option value="">Trade Me and Facebook</option>
-                        <option value="trademe">Trade Me only</option>
-                        <option value="facebook">Facebook only</option>
-                    </select>
-                </label>
-            }
-
             <button class="link" @onclick="Reset">Clear filters</button>
         </aside>
 
         <section>
             <div class="toolbar">
                 <div>
-                    <h1>@shown.Count of @result.Listings.Count listings</h1>
+                    <h1>@shown.Count of @result.Listings.Count(l => l.IsFacebook == (source == "facebook")) @(source == "facebook" ? "Facebook" : "Trade Me") listings</h1>
                     <p class="muted">
                         @if (prices.Count > 0)
                         {
@@ -114,6 +103,13 @@ else
                     </p>
                 </div>
                 <div class="controls">
+                    @if (hasFacebook)
+                    {
+                        <div class="segmented" role="group" aria-label="Source">
+                            <button class="@(source == "trademe" ? "on" : "")" @onclick='() => source = "trademe"'>Trade Me</button>
+                            <button class="@(source == "facebook" ? "on" : "")" @onclick='() => source = "facebook"'>Facebook</button>
+                        </div>
+                    }
                     <label>Sort
                         <select @bind="sort">
                             <option value="newest">Newest listed</option>
@@ -139,7 +135,7 @@ else
                 <div class="grid">
                     @foreach (var l in shown)
                     {
-                        <article class="card" @onclick="() => Open(l)">
+                        <article class="card @(l.IsFacebook ? "static" : "")" @onclick="() => Open(l)">
                             <div class="photo">
                                 @if (!string.IsNullOrEmpty(l.PictureHref))
                                 {
@@ -148,7 +144,7 @@ else
                             </div>
                             <div class="body">
                                 <p class="price" title="@l.PriceNote"><strong>@Format.Rent(l)</strong>@if (l.RentPerWeek.HasValue){<span> per week</span>}</p>
-                                <h3><button type="button" class="card-title">@(l.Address ?? l.Title)</button></h3>
+                                <h3>@if (l.IsFacebook) { @l.Title } else { <button type="button" class="card-title">@(l.Address ?? l.Title)</button> }</h3>
                                 <p class="muted">@Format.Place(l.Suburb, l.District)</p>
                                 <ul class="facts">
                                     @if (l.IsFacebook) { <li class="source">Facebook</li> }
@@ -280,7 +276,7 @@ else
     private int? minPrice, maxPrice, minBeds, minBaths;
     private DateTime? availableBy;
     private string landlord = "";
-    private string source = "";
+    private string source = "trademe";   // the Trade Me / Facebook switch
     private bool hasFacebook;
     private string sort = "newest";
     private string view = "cards";
@@ -325,8 +321,7 @@ else
         if (availableBy is { } by) q = q.Where(l => l.AvailableDate is not { } d || d.Date <= by.Date);
         if (landlord == "agency") q = q.Where(HasAgency);
         if (landlord == "private") q = q.Where(l => !HasAgency(l));
-        if (source == "facebook") q = q.Where(l => l.IsFacebook);
-        if (source == "trademe") q = q.Where(l => !l.IsFacebook);
+        q = q.Where(l => l.IsFacebook == (source == "facebook"));
         return Sort(q).ToList();
     }
 
@@ -356,6 +351,7 @@ else
 
     private void Open(Listing listing)
     {
+        if (listing.IsFacebook) return;   // Marketplace cards only have what the feed card showed
         picked = listing;
         fields = listing.Raw.ValueKind == JsonValueKind.Undefined
             ? []
@@ -374,7 +370,7 @@ else
 
     private void Reset()
     {
-        text = suburb = propertyType = landlord = source = "";
+        text = suburb = propertyType = landlord = "";
         minPrice = maxPrice = minBeds = minBaths = null;
         availableBy = null;
     }
