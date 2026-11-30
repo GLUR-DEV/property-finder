@@ -132,18 +132,6 @@ else
                 </select>
             </label>
 
-            @if (hasFacebook)
-            {
-                <label>Source
-                    <select @bind="source">
-                        <option value="">Trade Me and Facebook</option>
-                        <option value="trademe">Trade Me only</option>
-                        <option value="facebook">Facebook only</option>
-                    </select>
-                </label>
-                <p class="muted small hint">Facebook listings have no exact location yet, so they aren't plotted.</p>
-            }
-
             <button class="link" @onclick="Reset">Clear filters</button>
         </aside>
 
@@ -196,8 +184,6 @@ else
     private int? minPrice, maxPrice, minBeds, minBaths;
     private DateTime? availableBy;
     private string landlord = "";
-    private string source = "";
-    private bool hasFacebook;
     private string colorBy = "rent";
 
     private ElementReference mapElement;
@@ -231,9 +217,9 @@ else
         try
         {
             result = await Api.GetListingsAsync();
+            result.Listings = result.Listings.Where(l => !l.IsFacebook).ToList();   // the map is Trade Me only
             suburbs = result.Listings.Select(l => l.Suburb).OfType<string>().Where(s => s != "").Distinct().Order().ToList();
             types = result.Listings.Select(l => l.PropertyType).OfType<string>().Where(s => s != "").Distinct().Order().ToList();
-            hasFacebook = result.Listings.Any(l => l.IsFacebook);
         }
         catch (ApiException ex)
         {
@@ -266,14 +252,12 @@ else
         if (availableBy is { } by) q = q.Where(l => l.AvailableDate is not { } d || d.Date <= by.Date);
         if (landlord == "agency") q = q.Where(HasAgency);
         if (landlord == "private") q = q.Where(l => !HasAgency(l));
-        if (source == "facebook") q = q.Where(l => l.IsFacebook);
-        if (source == "trademe") q = q.Where(l => !l.IsFacebook);
         return q.ToList();
     }
 
     private void Reset()
     {
-        text = suburb = propertyType = landlord = source = "";
+        text = suburb = propertyType = landlord = "";
         minPrice = maxPrice = minBeds = minBaths = null;
         availableBy = null;
     }
@@ -449,7 +433,7 @@ else
 
     /// <summary>Everything the markers depend on; the map is redrawn only when this changes.</summary>
     private string Signature() => string.Join('|', text, suburb, propertyType, minPrice, maxPrice,
-        minBeds, minBaths, availableBy?.ToString("yyyy-MM-dd"), landlord, source, colorBy);
+        minBeds, minBaths, availableBy?.ToString("yyyy-MM-dd"), landlord, colorBy);
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

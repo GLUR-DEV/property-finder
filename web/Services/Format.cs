@@ -34,6 +34,17 @@ public static class Format
     }
 
     /// <summary>
+    /// How long ago the extension first saw a Facebook card. Facebook gives no listing date, so this is
+    /// the only age there is. Measured from now, because cards are captured independently of Trade Me searches.
+    /// </summary>
+    public static string Seen(DateTimeOffset? date)
+    {
+        if (date is not { } d) return "";
+        var days = (int)(DateTimeOffset.Now - d).TotalDays;
+        return days switch { <= 0 => "First seen today", 1 => "First seen yesterday", _ => $"First seen {days} days ago" };
+    }
+
+    /// <summary>
     /// Flatten a listing's JSON into (field, value) rows the way listings.csv does:
     /// nested objects become dotted names (geographicLocation.latitude) and list
     /// items get an index (agency.agents[0].fullName). Empty values are kept.

@@ -138,6 +138,16 @@ table { border-collapse: collapse; width: 100%; font-size: .925rem; }
 th, td { text-align: left; padding: .6rem .875rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { font-weight: 600; color: var(--muted); }
 tbody tr:last-child td { border-bottom: 0; }
+
+/* Listings table: fit the page, wrap long text instead of scrolling sideways */
+.layout > section { min-width: 0; }
+.table-wrap.fit { overflow-x: visible; }
+.table-wrap.fit table { font-size: .875rem; }
+.table-wrap.fit th, .table-wrap.fit td {
+    white-space: normal; overflow-wrap: anywhere; vertical-align: top; padding: .5rem .625rem;
+}
+.table-wrap.fit th { white-space: nowrap; }   /* headers never wrap */
+.table-wrap.fit td.num, .table-wrap.fit td.nw, .table-wrap.fit td:last-child { white-space: nowrap; }
 td.num { font-variant-numeric: tabular-nums; }
 
 /* ---- listing detail ---- */
