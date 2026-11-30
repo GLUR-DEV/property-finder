@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Rental Finder \u2013 Marketplace capture",
-  "version": "1.7.0",
+  "name": "Rental Finder – Marketplace capture",
+  "version": "1.8.0",
   "description": "Sends Facebook Marketplace rental listings to the local Rental Finder API (http://127.0.0.1:8000).",
   "permissions": [
-    "storage"
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.facebook.com/*",

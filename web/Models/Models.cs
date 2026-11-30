@@ -40,6 +40,8 @@ public class WatchRequest : SearchRequest
     public int IntervalMinutes { get; set; } = 60;
     public bool Enabled { get; set; } = true;
     public bool Notify { get; set; } = true;
+    public string Sources { get; set; } = "trademe";      // trademe | marketplace | both
+    public string MarketplaceUrl { get; set; } = "";       // a page the extension scanned
 }
 
 public class WatchDto
@@ -67,7 +69,19 @@ public class WatchDto
     public string? LastMessage { get; set; }
     public DateTimeOffset? LastRunAt { get; set; }
     public DateTimeOffset? NextRunAt { get; set; }
+    public string Sources { get; set; } = "trademe";
+    public string MarketplaceUrl { get; set; } = "";
+    public string? MarketplaceLabel { get; set; }
+    public bool MarketplaceBaselined { get; set; }
+
+    public bool HasTradeMe => Sources != "marketplace";
+    public bool HasMarketplace => Sources != "trademe";
 }
+
+/// <summary>A Marketplace rentals page the extension has scanned, which a watch can use.</summary>
+public record MarketplaceUrlDto(string Url, string Label, DateTimeOffset SavedAt);
+
+public record MarketplaceStatusDto(bool ExtensionLive, DateTimeOffset? LastCheckIn, List<MarketplaceUrlDto> Urls);
 
 public record NotifyDto(string Server, string Topic, bool HasToken, bool Configured);
 

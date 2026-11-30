@@ -12,6 +12,7 @@ LISTINGS_JSON = DATA_DIR / "listings.json"    # latest search: metadata + every 
 LISTINGS_CSV = DATA_DIR / "listings.csv"      # same listings flattened to columns
 MARKETPLACE_JSON = DATA_DIR / "marketplace.json"        # Facebook Marketplace listings from the extension
 MARKETPLACE_IMAGES = DATA_DIR / "marketplace_images"     # their photos, saved here because Facebook's links expire
+MARKETPLACE_URLS = DATA_DIR / "marketplace_urls.json"    # Marketplace pages the extension has scanned, for watches
 RAW_JSON = DATA_DIR / "response_raw.json"     # first page's embedded JSON, for inspection
 DEBUG_HTML = DATA_DIR / "page.html"           # saved when a results page has no listings
 
@@ -32,6 +33,9 @@ MARKETPLACE_PLACEHOLDER_PRICES = {0, 1, 12, 123, 1234, 12345, 123456, 1234567}  
 # is below these is treated as a weekly price instead.
 MARKETPLACE_MIN_WEEKLY_HOME = 250        # a house, unit or apartment
 MARKETPLACE_MIN_WEEKLY_ROOM = 100        # a single room
+# Watches that include Marketplace hand the scan to the extension, which checks in every 30 seconds
+MARKETPLACE_LIVE_SECONDS = 120           # the extension counts as running if it checked in this recently
+MARKETPLACE_SCAN_TIMEOUT = 300           # how long a watch waits for the extension to finish a scan
 
 # Watches (scheduled searches that notify your phone)
 MIN_WATCH_MINUTES = 15                 # shortest interval a watch may use

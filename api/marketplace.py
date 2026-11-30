@@ -565,7 +565,8 @@ def ingest_cards(cards: list[dict]) -> dict:
             record["_lastSeen"] = _iso(now)
             data[key] = record
         _save(data)
-    return {"seen": seen, "known": known, "new": len(keep) - known, "skipped": skipped}
+    return {"seen": seen, "known": known, "new": len(keep) - known, "skipped": skipped,
+            "ids": [str(c["id"]) for c in keep]}
 
 
 def ingest_details(d: dict) -> dict:
@@ -607,3 +608,118 @@ def listings() -> list[dict]:
         listing["lastSeenAt"] = record.get("_lastSeen")
         out.append(listing)
     return out
+
+
+# ------------------------------------------------------------ saved pages (for watches)
+
+URL_RE = re.compile(r"^https://(?:www\.)?facebook\.com/marketplace/[^/?#]+/propertyrentals/?(?:\?[^#]*)?$")
+
+
+def _load_urls() -> list[dict]:
+    if not config.MARKETPLACE_URLS.exists():
+        return []
+    try:
+        return json.loads(config.MARKETPLACE_URLS.read_text(encoding="utf-8"))
+    except ValueError:
+        return []
+
+
+def url_label(url: str) -> str:
+    """'https://www.facebook.com/marketplace/auckland/propertyrentals?maxPrice=700' -> 'Auckland · maxPrice=700'"""
+    parts = urlparse(url)
+    region = _pretty(parts.path.strip("/").split("/")[1]) if parts.path.count("/") >= 2 else ""
+    query = parts.query.replace("&", ", ")
+    return " · ".join(p for p in (region, query) if p) or url
+
+
+def save_url(url: str) -> dict:
+    """Remember a Marketplace rentals page the extension scanned. The newest is first."""
+    url = url.strip()
+    if not URL_RE.match(url):
+        raise ValueError("Not a Facebook Marketplace property rentals page.")
+    entry = {"url": url, "label": url_label(url), "savedAt": _iso(_now())}
+    with _lock:
+        urls = [u for u in _load_urls() if u["url"] != url]
+        urls.insert(0, entry)
+        temp = config.MARKETPLACE_URLS.with_suffix(".json.tmp")
+        temp.write_text(json.dumps(urls[:50], indent=2), encoding="utf-8")
+        os.replace(temp, config.MARKETPLACE_URLS)
+    return entry
+
+
+def saved_urls() -> list[dict]:
+    return _load_urls()
+
+
+# ------------------------------------------------------------ scans for watches
+#
+# The extension checks in (poll) every 30 seconds while Chrome is open. A watch that includes
+# Marketplace calls scan(): it sets a task, the extension picks it up on its next check-in,
+# scans the page in a background tab and posts the cards back (finish_task), and scan()
+# returns those listings. One scan at a time: watches already run one at a time.
+
+class ScanError(Exception):
+    pass
+
+
+_last_poll: datetime | None = None
+_task: dict | None = None     # {"id", "url", "taken", "done": Event, "ids", "error"}
+
+
+def poll() -> dict:
+    """The extension's check-in. Returns the scan to do, if there is one."""
+    global _last_poll
+    with _lock:
+        _last_poll = _now()
+        if _task and not _task["taken"]:
+            _task["taken"] = True
+            return {"task": {"id": _task["id"], "url": _task["url"]}}
+    return {"task": None}
+
+
+def extension_live() -> bool:
+    with _lock:
+        return _last_poll is not None and (_now() - _last_poll).total_seconds() < config.MARKETPLACE_LIVE_SECONDS
+
+
+def status() -> dict:
+    with _lock:
+        last = _iso(_last_poll) if _last_poll else None
+    return {"extensionLive": extension_live(), "lastCheckIn": last, "urls": saved_urls()}
+
+
+def finish_task(task_id: str, cards: list[dict], error: str) -> dict:
+    """The extension's result for a scan. The cards are stored like a manual scan's."""
+    with _lock:
+        task = _task if _task and _task["id"] == task_id else None
+    if task is None:
+        return {"ok": False, "reason": "No such scan (it may have timed out)."}
+    result = ingest_cards(cards) if cards else {"ids": []}
+    task["ids"], task["error"] = result["ids"], error or None
+    task["done"].set()
+    return {"ok": True, **{k: v for k, v in result.items() if k != "ids"}}
+
+
+def scan(url: str) -> list[dict]:
+    """Have the extension scan a Marketplace page now. Returns its listings (rentals only,
+    as stored). Raises ScanError if the extension isn't running, fails or takes too long."""
+    global _task
+    import uuid
+    if not extension_live():
+        raise ScanError("extension not running")
+    task = {"id": uuid.uuid4().hex, "url": url, "taken": False, "done": threading.Event(),
+            "ids": [], "error": None}
+    with _lock:
+        _task = task
+    try:
+        if not task["done"].wait(config.MARKETPLACE_SCAN_TIMEOUT):
+            raise ScanError("extension didn't pick up the scan" if not task["taken"]
+                            else f"scan took longer than {config.MARKETPLACE_SCAN_TIMEOUT // 60} minutes")
+        if task["error"]:
+            raise ScanError(task["error"])
+    finally:
+        with _lock:
+            if _task is task:
+                _task = None
+    wanted = set(task["ids"])
+    return [l for l in listings() if str(l["listingId"]) in wanted]

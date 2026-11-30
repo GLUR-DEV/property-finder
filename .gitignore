@@ -15,5 +15,6 @@ api/data/marketplace.json
 api/data/marketplace.json.tmp
 api/data/marketplace.json.broken
 api/data/marketplace_images/
+api/data/marketplace_urls.json
 # Visual Studio cache
 .vs/

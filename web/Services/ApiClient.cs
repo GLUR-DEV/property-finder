@@ -96,6 +96,9 @@ public class ApiClient(HttpClient http)
                ?? throw new ApiException("The API returned an empty response.");
     }
 
+    public async Task<MarketplaceStatusDto> GetMarketplaceStatusAsync() =>
+        await GetAsync<MarketplaceStatusDto>("api/marketplace/urls") ?? new MarketplaceStatusDto(false, null, []);
+
     public async Task<NotifyDto> GetNotificationsAsync() =>
         await GetAsync<NotifyDto>("api/notifications") ?? new NotifyDto("", "", false, false);
 

@@ -73,6 +73,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   }
   scrollAndCollect(msg.maxScrolls ?? 30, (n) =>
     chrome.runtime.sendMessage({ type: "progress", text: `Found ${n} listings…` })
-  ).then((cards) => reply({ cards, regionSlug: regionSlug() }));
+  ).then((cards) => reply({ cards, regionSlug: regionSlug(), pageUrl: location.origin + location.pathname + location.search }));
   return true; // async reply
 });

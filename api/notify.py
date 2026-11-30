@@ -117,7 +117,9 @@ def listing_message(listing: dict, watch_name: str) -> dict:
     beds_text = None if beds is None else ("Studio" if beds == 0 else f"{beds} bed")
     baths_text = None if baths is None else f"{baths} bath"
     agency = listing.get("agency")
-    lister = agency.get("name") if isinstance(agency, dict) and agency.get("name") else "Private lister"
+    facebook = listing.get("listingSource") == "facebook"
+    lister = ("Facebook Marketplace" if facebook
+              else agency.get("name") if isinstance(agency, dict) and agency.get("name") else "Private lister")
     available = listing.get("availableFrom")
     parking = listing.get("parking")
 
@@ -135,7 +137,8 @@ def listing_message(listing: dict, watch_name: str) -> dict:
     return {
         "title": " · ".join(_clean([rent_text, beds_text, listing.get("propertyType"), listing.get("suburb")])),
         "message": "\n".join(lines),
-        "click": "https://www.trademe.co.nz/a/" + path.lstrip("/") if path else None,
+        "click": listing.get("externalUrl") if facebook
+                 else "https://www.trademe.co.nz/a/" + path.lstrip("/") if path else None,
         "attach": picture if isinstance(picture, str) and picture.startswith("http") else None,
     }
 

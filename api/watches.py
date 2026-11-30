@@ -3,7 +3,12 @@
 Each run also saves its results as the latest search, so the Listings and Map pages
 show them just as they do for a manual search.
 
-A watch remembers every listing it has already seen (watch_seen). Its first run
+A watch can cover Trade Me, Facebook Marketplace or both. Marketplace runs after Trade Me,
+and is scanned by the browser extension (see marketplace.scan); if the extension isn't
+running, that part is skipped with a warning.
+
+A watch remembers every listing it has already seen (watch_seen, and watch_seen_fb for
+Marketplace, which has its own baseline). Its first run
 only saves a baseline, so you aren't sent the whole market; after that, any
 listing it hasn't seen before is a new one. The scheduler is a thread inside the
 API, so watches run for as long as the API does."""
@@ -16,6 +21,7 @@ from typing import Callable
 
 import config
 import history
+import marketplace
 import notify
 import scraper
 import store
@@ -45,7 +51,19 @@ CREATE TABLE IF NOT EXISTS watch_seen (
     listing_id INTEGER NOT NULL,
     PRIMARY KEY (watch_id, listing_id)
 );
+CREATE TABLE IF NOT EXISTS watch_seen_fb (
+    watch_id   INTEGER NOT NULL REFERENCES watches (id) ON DELETE CASCADE,
+    listing_id INTEGER NOT NULL,
+    PRIMARY KEY (watch_id, listing_id)
+);
 """
+
+# Columns added after the first release; init() adds any that an older database is missing
+COLUMNS = {
+    "sources": "TEXT NOT NULL DEFAULT 'trademe'",   # trademe | marketplace | both
+    "fb_url": "TEXT NOT NULL DEFAULT ''",            # the Marketplace page to scan
+    "fb_baselined": "INTEGER NOT NULL DEFAULT 0",    # 1 once Marketplace has saved its baseline
+}
 
 Progress = scraper.Progress
 _running: set[int] = set()
@@ -55,6 +73,10 @@ _lock = threading.Lock()
 def init() -> None:
     with closing(history.connect()) as conn, conn:
         conn.executescript(SCHEMA)
+        have = {r["name"] for r in conn.execute("PRAGMA table_info(watches)")}
+        for name, kind in COLUMNS.items():
+            if name not in have:
+                conn.execute(f"ALTER TABLE watches ADD COLUMN {name} {kind}")
 
 
 def _now() -> datetime:
@@ -93,6 +115,9 @@ def _to_dict(row) -> dict:
         "lastRunAt": row["last_run_at"], "lastStatus": row["last_status"],
         "lastMessage": row["last_message"], "lastCount": row["last_count"],
         "lastNew": row["last_new"], "nextRunAt": row["next_run_at"], "running": running,
+        "sources": row["sources"], "marketplaceUrl": row["fb_url"],
+        "marketplaceLabel": marketplace.url_label(row["fb_url"]) if row["fb_url"] else None,
+        "marketplaceBaselined": bool(row["fb_baselined"]),
     }
 
 
@@ -120,29 +145,34 @@ def due() -> list[int]:
 
 # ----------------------------------------------------------- editing
 
-def create(name: str, interval: int, params: dict, url: str, enabled: bool, notify_on: bool) -> dict:
+def create(name: str, interval: int, params: dict, url: str, enabled: bool, notify_on: bool,
+           sources: str = "trademe", fb_url: str = "") -> dict:
     now = _iso(_now())
     with closing(history.connect()) as conn, conn:
         watch_id = conn.execute(
-            "INSERT INTO watches (name, enabled, notify, interval_minutes, params, url, created_at, next_run_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (name, int(enabled), int(notify_on), interval, json.dumps(params), url, now, now),
+            "INSERT INTO watches (name, enabled, notify, interval_minutes, params, url, created_at, next_run_at,"
+            " sources, fb_url) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (name, int(enabled), int(notify_on), interval, json.dumps(params), url, now, now, sources, fb_url),
         ).lastrowid
     return get(watch_id)  # type: ignore[return-value]
 
 
 def update(watch_id: int, name: str, interval: int, params: dict, url: str,
-           enabled: bool, notify_on: bool) -> dict | None:
-    """Changing the search itself starts the watch over (new baseline, no old listings)."""
+           enabled: bool, notify_on: bool, sources: str = "trademe", fb_url: str = "") -> dict | None:
+    """Changing the search itself starts the watch over (new baseline, no old listings).
+    Trade Me and Marketplace each start over only when their own part changes."""
     row = _row(watch_id)
     if row is None:
         return None
     with closing(history.connect()) as conn, conn:
         conn.execute(
             "UPDATE watches SET name=?, enabled=?, notify=?, interval_minutes=?, params=?, url=?,"
-            " next_run_at=? WHERE id=?",
+            " next_run_at=?, sources=?, fb_url=? WHERE id=?",
             (name, int(enabled), int(notify_on), interval, json.dumps(params), url,
-             _next_run(row["last_run_at"], interval), watch_id))
+             _next_run(row["last_run_at"], interval), sources, fb_url, watch_id))
+        if row["fb_url"] != fb_url:
+            conn.execute("DELETE FROM watch_seen_fb WHERE watch_id = ?", (watch_id,))
+            conn.execute("UPDATE watches SET fb_baselined=0 WHERE id=?", (watch_id,))
         if _scope_of(row["url"]) != _scope_of(url):
             conn.execute("DELETE FROM watch_seen WHERE watch_id = ?", (watch_id,))
             conn.execute(
@@ -170,7 +200,7 @@ def delete(watch_id: int) -> bool:
 # ----------------------------------------------------------- running
 
 def _finish(watch_id: int, status: str, message: str, count: int | None, new: int | None,
-            *, use_window: bool = False, baselined: bool = False) -> None:
+            *, use_window: bool = False, baselined: bool = False, fb_baselined: bool = False) -> None:
     """Record how a run went and schedule the next one an interval from now."""
     now = _now()
     with closing(history.connect()) as conn, conn:
@@ -179,20 +209,22 @@ def _finish(watch_id: int, status: str, message: str, count: int | None, new: in
             return
         conn.execute(
             "UPDATE watches SET last_run_at=?, last_status=?, last_message=?, last_count=?, last_new=?,"
-            " next_run_at=?, use_window = use_window OR ?, baselined = baselined OR ? WHERE id=?",
+            " next_run_at=?, use_window = use_window OR ?, baselined = baselined OR ?,"
+            " fb_baselined = fb_baselined OR ? WHERE id=?",
             (_iso(now), status, message, count, new,
-             _iso(now + timedelta(minutes=row["interval_minutes"])), int(use_window), int(baselined), watch_id))
+             _iso(now + timedelta(minutes=row["interval_minutes"])), int(use_window), int(baselined),
+             int(fb_baselined), watch_id))
 
 
-def _seen(watch_id: int) -> set[int]:
+def _seen(watch_id: int, table: str = "watch_seen") -> set[int]:
     with closing(history.connect()) as conn:
         return {r["listing_id"] for r in
-                conn.execute("SELECT listing_id FROM watch_seen WHERE watch_id = ?", (watch_id,))}
+                conn.execute(f"SELECT listing_id FROM {table} WHERE watch_id = ?", (watch_id,))}
 
 
-def _mark_seen(watch_id: int, listing_ids: list[int]) -> None:
+def _mark_seen(watch_id: int, listing_ids: list[int], table: str = "watch_seen") -> None:
     with closing(history.connect()) as conn, conn:
-        conn.executemany("INSERT OR IGNORE INTO watch_seen (watch_id, listing_id) VALUES (?, ?)",
+        conn.executemany(f"INSERT OR IGNORE INTO {table} (watch_id, listing_id) VALUES (?, ?)",
                          [(watch_id, i) for i in listing_ids])
 
 
@@ -249,50 +281,99 @@ def _notify(new: list[dict], watch_name: str) -> tuple[list[int], str | None]:
     return done, None
 
 
-def _run(watch, progress: Progress) -> dict:
+def _run_trademe(watch, progress: Progress, out: dict) -> None:
+    """The Trade Me part of a run. Adds to out: parts, warning, count, new, flags."""
     watch_id = watch["id"]
     seen = _seen(watch_id)
     first = not watch["baselined"]
 
     listings, switched = _scrape(watch, progress, expect_results=first or bool(seen))
     found = {l["listingId"]: l for l in listings if l.get("listingId") is not None}
+    out["use_window"] = switched
     note = " Headless mode was blocked, so this watch now opens a window." if switched else ""
 
     if not found and seen:
-        message = "Trade Me returned no listings, so this run was ignored." + note
-        _finish(watch_id, "warning", message, 0, 0, use_window=switched)
-        return {"count": 0, "new": 0, "message": message}
+        out["parts"].append("Trade Me returned no listings, so that part was ignored." + note)
+        out["warning"] = True
+        return
 
     # The Listings and Map pages show the latest search, whether it was a watch or a manual one
     store.save(watch["url"], listings)
     if found:
         _record_history(watch["url"], listings)
-
-    new = [l for i, l in found.items() if i not in seen]
-    status, problem, done = "ok", None, []
+    out["count"] += len(found)
+    out["baselined"] = True
     if first:
         _mark_seen(watch_id, list(found))
-        message = (f"Baseline saved: {len(found)} listings. "
-                   "New ones from now on are sent to your phone." if watch["notify"]
-                   else f"Baseline saved: {len(found)} listings.")
-        new = []
+        out["parts"].append(f"Trade Me baseline saved: {len(found)} listings." + note)
     else:
-        if new and watch["notify"]:
-            done, problem = _notify(new, watch["name"])
-        else:
-            done = [l["listingId"] for l in new]
-        _mark_seen(watch_id, done)
-        if problem:
-            status, message = "warning", f"{len(new)} new, but {problem}"
-        elif not new:
-            message = "No new listings."
-        else:
-            message = f"{len(new)} new listing{'s' if len(new) != 1 else ''}" + (
-                " sent to your phone." if watch["notify"] else ".")
+        out["new"] += [l for i, l in found.items() if i not in seen]
+        if note:
+            out["parts"].append(note.strip())
 
-    message += note
-    _finish(watch_id, status, message, len(found), len(new), use_window=switched, baselined=True)
-    return {"count": len(found), "new": len(new), "message": message}
+
+def _run_marketplace(watch, progress: Progress, out: dict) -> None:
+    """The Marketplace part of a run, scanned by the extension. Skipped with a warning if
+    the extension isn't running or the scan fails."""
+    watch_id = watch["id"]
+    if not watch["fb_url"]:
+        out["parts"].append("Marketplace skipped: no Marketplace page picked.")
+        out["warning"] = True
+        return
+    progress(0, out["count"], "Waiting for the extension to scan Facebook Marketplace")
+    try:
+        listings = marketplace.scan(watch["fb_url"])
+    except marketplace.ScanError as exc:
+        out["parts"].append(f"Marketplace skipped: {exc}.")
+        out["warning"] = True
+        return
+
+    seen = _seen(watch_id, "watch_seen_fb")
+    found = {l["listingId"]: l for l in listings}
+    out["count"] += len(found)
+    out["fb_baselined"] = True
+    if not watch["fb_baselined"]:
+        _mark_seen(watch_id, list(found), "watch_seen_fb")
+        out["parts"].append(f"Marketplace baseline saved: {len(found)} listings.")
+    else:
+        out["new"] += [l for i, l in found.items() if i not in seen]
+
+
+def _run(watch, progress: Progress) -> dict:
+    watch_id = watch["id"]
+    sources = watch["sources"] or "trademe"
+    out: dict = {"parts": [], "warning": False, "count": 0, "new": [],
+                 "use_window": False, "baselined": False, "fb_baselined": False}
+
+    if sources in ("trademe", "both"):
+        _run_trademe(watch, progress, out)
+    if sources in ("marketplace", "both"):
+        _run_marketplace(watch, progress, out)   # after Trade Me is done
+
+    new = out["new"]
+    fb_ids = {l["listingId"] for l in new if l.get("listingSource") == "facebook"}
+    problem = None
+    if new and watch["notify"]:
+        done, problem = _notify(new, watch["name"])
+    else:
+        done = [l["listingId"] for l in new]
+    _mark_seen(watch_id, [i for i in done if i not in fb_ids])
+    _mark_seen(watch_id, [i for i in done if i in fb_ids], "watch_seen_fb")
+
+    parts = out["parts"]
+    if problem:
+        parts.insert(0, f"{len(new)} new, but {problem}")
+    elif new:
+        parts.insert(0, f"{len(new)} new listing{'s' if len(new) != 1 else ''}" + (
+            " sent to your phone." if watch["notify"] else "."))
+    elif not parts:
+        parts.append("No new listings.")
+    message = " ".join(parts)
+    status = "warning" if problem or out["warning"] else "ok"
+
+    _finish(watch_id, status, message, out["count"], len(new), use_window=out["use_window"],
+            baselined=out["baselined"], fb_baselined=out["fb_baselined"])
+    return {"count": out["count"], "new": len(new), "message": message}
 
 
 def run(watch_id: int, progress: Progress | None = None) -> dict:

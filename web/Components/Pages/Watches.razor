@@ -59,12 +59,20 @@
     @* ------------------------------------------------------------ watch list *@
     <div class="section-head">
         <h2>Your watches</h2>
-        @if (form is null && locations is { Count: > 0 })
+        @if (form is null && (locations is { Count: > 0 } || fb?.Urls.Count > 0))
         {
             <button class="button" @onclick="NewWatch">New watch</button>
         }
     </div>
 
+    @if (fb is not null && (fb.Urls.Count > 0 || watches?.Any(w => w.HasMarketplace) == true))
+    {
+        <p class="muted small">
+            Marketplace extension:
+            @if (fb.ExtensionLive) { <strong>running</strong> }
+            else { <strong>not running</strong><text>. Open Chrome with the extension, or Marketplace parts of watches are skipped</text> }.
+        </p>
+    }
     @if (error is not null)
     {
         <div class="notice error">@error</div>
@@ -109,7 +117,7 @@
                     <h3>@w.Name</h3>
                     <span class="badge @StatusClass(w)">@StatusText(w)</span>
                 </div>
-                <p class="muted small">@w.Label. Every @IntervalText(w.IntervalMinutes)@(w.Notify ? "" : ", notifications off").</p>
+                <p class="muted small">@SourceText(w). Every @IntervalText(w.IntervalMinutes)@(w.Notify ? "" : ", notifications off").</p>
                 <p class="small">@LastRunText(w)</p>
                 @if (w.Enabled && !w.Running)
                 {
@@ -152,6 +160,39 @@
                 </div>
                 <p class="muted small">At least @MinMinutes minutes. A run reads every results page, so it takes as long as a normal search.</p>
 
+                <label>Sources
+                    <select @bind="form.Sources">
+                        <option value="trademe">Trade Me only</option>
+                        <option value="marketplace">Facebook Marketplace only</option>
+                        <option value="both">Trade Me and Marketplace</option>
+                    </select>
+                </label>
+
+                @if (form.Sources != "trademe")
+                {
+                    <label>Marketplace page
+                        <select @bind="form.MarketplaceUrl">
+                            <option value="">Pick a page…</option>
+                            @foreach (var u in fb?.Urls ?? new List<MarketplaceUrlDto>())
+                            {
+                                <option value="@u.Url">@u.Label</option>
+                            }
+                        </select>
+                    </label>
+                    <p class="muted small">
+                        @if (fb?.Urls.Count is null or 0)
+                        {
+                            <text>No pages yet. Open a Facebook Marketplace property rentals page and click <strong>Scan this page</strong> in the extension; the page is saved here.</text>
+                        }
+                        else
+                        {
+                            <text>Pages you've scanned with the extension. Marketplace runs after Trade Me, in a background tab, while Chrome and the extension are running. Only the filters in the Facebook page itself apply.</text>
+                        }
+                    </p>
+                }
+
+                @if (form.Sources != "marketplace")
+                {
                 <div class="pair">
                     <label>Region
                         <select @bind="region" @bind:after="RegionChanged">
@@ -211,13 +252,14 @@
                     }
                 </div>
                 <p class="muted small">Leave a filter blank to skip it. With no property type ticked, every type is included.</p>
+                }
 
                 <label class="check" style="margin-top: .75rem">
                     <input type="checkbox" @bind="form.Notify" /> Send new listings to my phone
                 </label>
                 @if (editId is not null)
                 {
-                    <p class="muted small">Changing the suburbs or filters starts the watch over: its next run saves what is on the market then, without notifying you.</p>
+                    <p class="muted small">Changing the suburbs, filters or Marketplace page starts that part of the watch over: its next run saves what is on the market then, without notifying you.</p>
                 }
             </fieldset>
 
@@ -252,6 +294,7 @@
 
     // watches
     private List<WatchDto>? watches;
+    private MarketplaceStatusDto? fb;
     private List<RegionDto>? locations;
     private string? loadError, error, notice;
     private bool busy;
@@ -282,6 +325,7 @@
             server = saved.Server;
             topic = saved.Topic;
             watches = await Api.GetWatchesAsync();
+            fb = await Api.GetMarketplaceStatusAsync();
         }
         catch (ApiException ex)
         {
@@ -317,6 +361,7 @@
         try
         {
             watches = await Api.GetWatchesAsync();
+            fb = await Api.GetMarketplaceStatusAsync();
         }
         catch (ApiException) { } // keep showing the last list if the API blips
     }
@@ -457,7 +502,7 @@
         confirmDelete = null;
         editId = null;
         formError = null;
-        form = new WatchRequest();
+        form = new WatchRequest { Sources = locations is { Count: > 0 } ? "trademe" : "marketplace" };
         chosen.Clear();
         types.Clear();
         intervalValue = 30;
@@ -485,6 +530,8 @@
             BedroomsMax = w.BedroomsMax,
             BathroomsMin = w.BathroomsMin,
             BathroomsMax = w.BathroomsMax,
+            Sources = w.Sources,
+            MarketplaceUrl = w.MarketplaceUrl,
         };
         region = w.Region;
         district = w.District;
@@ -541,13 +588,15 @@
 
         var minutes = intervalUnit == "hours" ? intervalValue * 60 : intervalValue;
         if (string.IsNullOrWhiteSpace(form.Name)) formError = "Give the watch a name.";
-        else if (chosen.Count == 0) formError = "Pick at least one suburb.";
+        else if (form.Sources != "marketplace" && chosen.Count == 0) formError = "Pick at least one suburb.";
+        else if (form.Sources != "trademe" && string.IsNullOrEmpty(form.MarketplaceUrl)) formError = "Pick a Marketplace page.";
         else if (minutes < MinMinutes) formError = $"Check at most every {MinMinutes} minutes, to go easy on Trade Me.";
         if (formError is not null) return;
 
         form.Region = region;
         form.District = district;
-        form.SuburbIds = Suburbs.Where(s => chosen.Contains(s.Id)).Select(s => s.Id).ToList();
+        form.SuburbIds = form.Sources == "marketplace" ? new List<string>() : Suburbs.Where(s => chosen.Contains(s.Id)).Select(s => s.Id).ToList();
+        if (form.Sources == "trademe") form.MarketplaceUrl = "";
         form.PropertyTypes = types.ToList();
         form.IntervalMinutes = minutes;
 
@@ -568,6 +617,13 @@
     }
 
     // ---- display ----------------------------------------------------
+
+    private static string SourceText(WatchDto w) => w.Sources switch
+    {
+        "marketplace" => $"Marketplace: {w.MarketplaceLabel}",
+        "both" => $"{w.Label}, then Marketplace: {w.MarketplaceLabel}",
+        _ => w.Label,
+    };
 
     private static string IntervalText(int minutes) =>
         minutes % 60 == 0

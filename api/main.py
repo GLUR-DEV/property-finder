@@ -10,6 +10,9 @@
   POST /api/marketplace/cards          listing cards seen on Marketplace (stored as they are)
   POST /api/marketplace/details        what one Marketplace listing page showed
   GET  /api/marketplace/images/{name}  a saved Marketplace photo
+  GET/POST /api/marketplace/urls       Marketplace pages the extension scanned (for watches), extension status
+  GET  /api/marketplace/task           the extension's check-in        -> a scan to do, if any
+  POST /api/marketplace/task/{id}      the extension's result for that scan
   GET  /api/stats?scope_key=...        chart data from the saved history of a search
   GET/POST /api/watches                scheduled searches that notify your phone
   PUT/DELETE /api/watches/{id}         edit or remove a watch
@@ -20,6 +23,7 @@
 """
 
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -101,6 +105,9 @@ class GrabRequest(Camel):
 
 
 class WatchRequest(SearchRequest):
+    suburb_ids: list[str] = []            # required only when the watch includes Trade Me
+    sources: Literal["trademe", "marketplace", "both"] = "trademe"
+    marketplace_url: str = Field("", max_length=2000)
     name: str = Field(min_length=1, max_length=60)
     interval_minutes: int = Field(ge=config.MIN_WATCH_MINUTES, le=10_080)
     enabled: bool = True
@@ -133,6 +140,15 @@ class MarketplaceCards(Camel):
     cards: list[MarketplaceCard] = Field(max_length=500)
 
 
+class MarketplaceUrl(Camel):
+    url: str = Field(max_length=2000)
+
+
+class MarketplaceTaskResult(Camel):
+    cards: list[MarketplaceCard] = Field(default_factory=list, max_length=3000)
+    error: str = Field("", max_length=500)
+
+
 class MarketplaceDetails(Camel):
     """What the extension read from one listing's page (id comes as a string: 17 digits)."""
     id: int = Field(ge=1)
@@ -163,10 +179,20 @@ def watch_args(req: WatchRequest) -> dict:
     name = req.name.strip()
     if not name:
         raise HTTPException(400, "Give the watch a name.")
+    url = ""
+    if req.sources in ("trademe", "both"):
+        if not req.suburb_ids:
+            raise HTTPException(400, "Pick at least one suburb.")
+        url = search_url(req)
+    fb_url = req.marketplace_url.strip()
+    if req.sources in ("marketplace", "both") and fb_url not in {u["url"] for u in marketplace.saved_urls()}:
+        raise HTTPException(400, "Pick a Marketplace page the extension has scanned.")
     return {
-        "name": name, "interval": req.interval_minutes, "url": search_url(req),
-        "params": req.model_dump(by_alias=True, exclude={"name", "interval_minutes", "enabled", "notify"}),
+        "name": name, "interval": req.interval_minutes, "url": url,
+        "params": req.model_dump(by_alias=True, exclude={"name", "interval_minutes", "enabled", "notify",
+                                                         "sources", "marketplace_url"}),
         "enabled": req.enabled, "notify_on": req.notify,
+        "sources": req.sources, "fb_url": fb_url if req.sources != "trademe" else "",
     }
 
 
@@ -267,6 +293,29 @@ def marketplace_cards(req: MarketplaceCards) -> dict:
 @app.post("/api/marketplace/details")
 def marketplace_details(req: MarketplaceDetails) -> dict:
     return marketplace.ingest_details(req.model_dump())
+
+
+@app.get("/api/marketplace/urls")
+def marketplace_urls() -> dict:
+    return marketplace.status()
+
+
+@app.post("/api/marketplace/urls")
+def save_marketplace_url(req: MarketplaceUrl) -> dict:
+    try:
+        return marketplace.save_url(req.url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/marketplace/task")
+def marketplace_task() -> dict:
+    return marketplace.poll()
+
+
+@app.post("/api/marketplace/task/{task_id}")
+def marketplace_task_result(task_id: str, req: MarketplaceTaskResult) -> dict:
+    return marketplace.finish_task(task_id, [c.model_dump() for c in req.cards], req.error)
 
 
 @app.get("/api/marketplace/images/{name}")

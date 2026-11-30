@@ -14,3 +14,10 @@ $("start").onclick = async () => {
   chrome.runtime.sendMessage({ type: "start", tabId: tab.id });
 };
 chrome.runtime.onMessage.addListener((m) => { if (m.type === "status") $("status").textContent = m.text; });
+
+// Watch link: the extension checks in with the API every 30 seconds while Chrome is open.
+chrome.storage.local.get("lastCheckIn").then(({ lastCheckIn: c }) => {
+  $("link").textContent = !c ? "Watches: waiting for first check-in…"
+    : c.ok ? `Watches: connected to the app (checked in ${Math.round((Date.now() - c.at) / 1000)}s ago).`
+    : "Watches: can't reach the app. Is python run.py running?";
+});
